@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db";
 const AUTO_ROLLOVER_STATUSES = ["PENDING", "CONFIRMED", "SHIPPED", "RETURNED"] as const;
 const BUSINESS_TIME_ZONE = "Asia/Ulaanbaatar";
 const TERMINAL_STATUSES = ["DELIVERED", "RETURNED", "CANCELLED"] as const;
+const RESERVED_ASSIGNMENT_STATUSES = ["CONFIRMED", "SHIPPED", "RETURNED"] as const;
 
 function startOfDay(date: Date): Date {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -281,9 +282,16 @@ export async function GET(req: NextRequest) {
           items: {
             select: {
               id: true,
+              productId: true,
               name: true,
               qty: true,
               unitPrice: true,
+              product: {
+                select: {
+                  sku: true,
+                  barcode: true,
+                },
+              },
             },
           },
           delivery: {
@@ -326,6 +334,8 @@ export async function GET(req: NextRequest) {
             select: {
               id: true,
               name: true,
+              sku: true,
+              barcode: true,
             },
           },
         },
@@ -391,6 +401,29 @@ export async function GET(req: NextRequest) {
         };
       });
 
+    const reservedByProduct = new Map<string, number>();
+    for (const order of rawDeliveries) {
+      const status = String(order.status ?? "").toUpperCase();
+      if (!RESERVED_ASSIGNMENT_STATUSES.includes(status as (typeof RESERVED_ASSIGNMENT_STATUSES)[number])) {
+        continue;
+      }
+
+      for (const item of order.items) {
+        const qty = Number(item.qty ?? 0);
+        if (!item.productId || !Number.isFinite(qty) || qty <= 0) continue;
+        reservedByProduct.set(item.productId, (reservedByProduct.get(item.productId) ?? 0) + qty);
+      }
+    }
+
+    const availableStocks = driverStocks.map((stock) => {
+      const reservedQty = reservedByProduct.get(stock.productId) ?? 0;
+      const availableQty = Math.max(0, Number(stock.quantity ?? 0) - reservedQty);
+      return {
+        ...stock,
+        quantity: availableQty,
+      };
+    });
+
     const filteredStockHistory = stockHistory.filter((log) => {
       const meta = parseStockAuditMeta(log.newValue);
       return isRealSalesAdjustment(log.action, meta.reason);
@@ -399,7 +432,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       selectedDate: searchParams.get("date") ?? `${selectedDate.getFullYear()}-${String(selectedDate.getMonth() + 1).padStart(2, "0")}-${String(selectedDate.getDate()).padStart(2, "0")}`,
       deliveries,
-      stocks: driverStocks,
+      stocks: availableStocks,
       stockHistory: filteredStockHistory,
     });
   } catch (error) {

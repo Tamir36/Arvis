@@ -10,9 +10,25 @@ import { formatPrice } from "@/lib/utils";
 
 interface DeliveryItem {
   id: string;
+  productId: string;
   name: string;
   qty: number;
   unitPrice: number;
+  product?: {
+    sku?: string | null;
+    barcode?: string | null;
+  };
+}
+
+interface DriverStockItem {
+  id: string;
+  quantity: number;
+  product: {
+    id: string;
+    name: string;
+    sku?: string | null;
+    barcode?: string | null;
+  };
 }
 
 interface DeliveryOrder {
@@ -215,7 +231,9 @@ export default function DriverDeliveriesPage() {
   const [loading, setLoading] = useState(true);
   const [savingOrderId, setSavingOrderId] = useState("");
   const [orders, setOrders] = useState<DeliveryOrder[]>([]);
+  const [driverStocks, setDriverStocks] = useState<DriverStockItem[]>([]);
   const [pendingStatuses, setPendingStatuses] = useState<Record<string, string>>({});
+  const [pendingReplacementMap, setPendingReplacementMap] = useState<Record<string, Record<string, string>>>({});
   const [borderMarkers, setBorderMarkers] = useState<Record<string, DriverBorderMarker | undefined>>({});
   const [selectedDate, setSelectedDate] = useState(todayDate);
   const [visibleMonth, setVisibleMonth] = useState(todayDate.slice(0, 7));
@@ -229,6 +247,9 @@ export default function DriverDeliveriesPage() {
   const [noteModalText, setNoteModalText] = useState("");
   const [noteModalPrefix, setNoteModalPrefix] = useState("");
   const [noteModalError, setNoteModalError] = useState("");
+  const [replacementModalOrderId, setReplacementModalOrderId] = useState("");
+  const [replacementDraft, setReplacementDraft] = useState<Record<string, string>>({});
+  const [replacementModalError, setReplacementModalError] = useState("");
 
   const loadData = useCallback(async (dateKey?: string) => {
     setLoading(true);
@@ -243,6 +264,7 @@ export default function DriverDeliveriesPage() {
 
       const nextOrders = Array.isArray(json.deliveries) ? sortDriverDeliveries(json.deliveries) : [];
       setOrders(nextOrders);
+      setDriverStocks(Array.isArray(json.stocks) ? json.stocks : []);
 
       const nextPendingStatuses: Record<string, string> = {};
       for (const order of nextOrders) {
@@ -256,6 +278,27 @@ export default function DriverDeliveriesPage() {
       setLoading(false);
     }
   }, [selectedDate]);
+
+  const getReplacementOptionsForItem = useCallback((item: DeliveryItem) => {
+    const familyCode = String(item.product?.sku ?? "").trim();
+    if (!familyCode) {
+      return [] as DriverStockItem[];
+    }
+
+    const grouped = driverStocks.filter((stock) => String(stock.product?.sku ?? "").trim() === familyCode && stock.quantity > 0);
+
+    const includesCurrent = grouped.some((stock) => stock.product.id === item.productId);
+    if (includesCurrent) {
+      return grouped;
+    }
+
+    const currentProduct = driverStocks.find((stock) => stock.product.id === item.productId);
+    if (currentProduct) {
+      return [currentProduct, ...grouped];
+    }
+
+    return grouped;
+  }, [driverStocks]);
 
   useEffect(() => {
     void loadData();
@@ -372,17 +415,38 @@ export default function DriverDeliveriesPage() {
       : noteModalText.trim();
   }
 
-  async function saveStatus(orderId: string, targetStatus: string, appendNote?: string) {
+  async function saveStatus(
+    orderId: string,
+    targetStatus: string,
+    appendNote?: string,
+    replacementMapOverride?: Record<string, string>,
+  ) {
     const current = orders.find((order) => order.id === orderId);
-    if (!targetStatus || !current || targetStatus === current.status) return;
+    if (!targetStatus || !current) return;
 
     setSavingOrderId(orderId);
     try {
+      const orderReplacementMap = replacementMapOverride ?? pendingReplacementMap[orderId] ?? {};
+      const replaceItems = Object.entries(orderReplacementMap)
+        .filter(([orderItemId, replacementProductId]) => {
+          const currentItem = current.items.find((entry) => entry.id === orderItemId);
+          return currentItem && replacementProductId && replacementProductId !== currentItem.productId;
+        })
+        .map(([orderItemId, replacementProductId]) => ({
+          orderItemId,
+          replacementProductId,
+        }));
+
+      if (targetStatus === current.status && !appendNote && replaceItems.length === 0) {
+        return;
+      }
+
       const response = await fetch(`/api/driver/deliveries/${orderId}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           status: targetStatus,
+          ...(replaceItems.length > 0 ? { replaceItems } : {}),
           ...(appendNote ? { appendNote } : {}),
         }),
       });
@@ -486,6 +550,53 @@ export default function DriverDeliveriesPage() {
       }
       return { ...prev, [orderId]: marker };
     });
+  }
+
+  function openReplacementModal(orderId: string) {
+    const order = orders.find((entry) => entry.id === orderId);
+    if (!order) return;
+
+    const initialDraft: Record<string, string> = {};
+    for (const item of order.items) {
+      initialDraft[item.id] = pendingReplacementMap[orderId]?.[item.id] ?? item.productId;
+    }
+
+    setReplacementModalOrderId(orderId);
+    setReplacementDraft(initialDraft);
+    setReplacementModalError("");
+  }
+
+  function closeReplacementModal() {
+    setReplacementModalOrderId("");
+    setReplacementDraft({});
+    setReplacementModalError("");
+  }
+
+  function saveReplacementDraft() {
+    if (!replacementModalOrderId) return;
+    const order = orders.find((entry) => entry.id === replacementModalOrderId);
+    if (!order) return;
+
+    for (const item of order.items) {
+      const options = getReplacementOptionsForItem(item);
+      if (options.length > 1 && !replacementDraft[item.id]) {
+        setReplacementModalError("Солих боломжтой бараануудаас сонгоно уу");
+        return;
+      }
+    }
+
+    setPendingReplacementMap((prev) => ({
+      ...prev,
+      [replacementModalOrderId]: replacementDraft,
+    }));
+
+    const replacementOrderId = replacementModalOrderId;
+    closeReplacementModal();
+
+    const currentStatus = String(order.status).toUpperCase();
+    const targetStatus = currentStatus === "LATE_DELIVERED" ? "DELIVERED" : currentStatus;
+    setPendingStatuses((prev) => ({ ...prev, [replacementOrderId]: targetStatus }));
+    void saveStatus(replacementOrderId, targetStatus, undefined, replacementDraft);
   }
 
   function openDriverNoteModal(orderId: string) {
@@ -647,6 +758,13 @@ export default function DriverDeliveriesPage() {
                     </button>
                     <button
                       type="button"
+                      onClick={() => openReplacementModal(order.id)}
+                      className="rounded-md border border-slate-300 px-2 py-1 text-[11px] font-medium text-slate-600 hover:bg-slate-50"
+                    >
+                      Солих
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void handleCopyOrderInfo(order)}
                       aria-label="Захиалгын мэдээлэл хуулах"
                       className="rounded-md border border-slate-300 p-1.5 text-slate-600 hover:bg-slate-50"
@@ -777,6 +895,13 @@ export default function DriverDeliveriesPage() {
                             aria-label="Жолоочийн тэмдэглэл"
                           >
                             <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openReplacementModal(order.id)}
+                            className="rounded border border-slate-300 px-1.5 py-0.5 text-[10px] text-slate-600 hover:bg-slate-50"
+                          >
+                            Солих
                           </button>
                         </div>
                       </td>
@@ -931,6 +1056,74 @@ export default function DriverDeliveriesPage() {
           />
           {noteModalError && <p className="text-sm text-rose-600">{noteModalError}</p>}
         </div>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(replacementModalOrderId)}
+        onClose={closeReplacementModal}
+        title="Ижил төрлийн бараа солих"
+        size="md"
+        footer={(
+          <>
+            <button
+              type="button"
+              onClick={closeReplacementModal}
+              className="rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-600 hover:bg-slate-50"
+            >
+              Болих
+            </button>
+            <button
+              type="button"
+              onClick={saveReplacementDraft}
+              className="rounded-lg bg-slate-900 px-3 py-2 text-sm font-medium text-white hover:bg-slate-800"
+            >
+              Хадгалах
+            </button>
+          </>
+        )}
+      >
+        {(() => {
+          const order = orders.find((entry) => entry.id === replacementModalOrderId);
+          if (!order) {
+            return <p className="text-sm text-slate-500">Захиалга олдсонгүй.</p>;
+          }
+
+          return (
+            <div className="space-y-3">
+              <p className="text-sm text-slate-600">Жолооч хүргэсэн төлөвт оруулахын өмнө ижил 1-р кодтой бараанаас өнгө/размерийг сонгоно.</p>
+              {order.items.map((item) => {
+                const options = getReplacementOptionsForItem(item);
+                const hasChoices = options.length > 1;
+                const currentValue = replacementDraft[item.id] ?? item.productId;
+                return (
+                  <div key={item.id} className="rounded-lg border border-slate-200 p-3">
+                    <div className="text-sm font-medium text-slate-800">{item.name} - {item.qty}ш</div>
+                    <div className="mt-1 text-xs text-slate-500">Код: {item.product?.sku || "-"} / {item.product?.barcode || "-"}</div>
+                    {hasChoices ? (
+                      <select
+                        value={currentValue}
+                        onChange={(e) => setReplacementDraft((prev) => ({ ...prev, [item.id]: e.target.value }))}
+                        className="mt-2 h-9 w-full rounded-md border border-slate-200 px-2 text-sm"
+                      >
+                        {options.map((option) => (
+                          <option key={`${item.id}-${option.product.id}`} value={option.product.id}>
+                            {option.product.name} ({option.product.barcode || "-"}) - үлдэгдэл {option.quantity}
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <p className="mt-2 text-xs text-slate-500">Ижил кодтой өөр сонголт жолоочийн үлдэгдэлд алга.</p>
+                    )}
+                  </div>
+                );
+              })}
+
+              {replacementModalError && (
+                <p className="text-sm text-red-600">{replacementModalError}</p>
+              )}
+            </div>
+          );
+        })()}
       </Modal>
     </div>
   );
