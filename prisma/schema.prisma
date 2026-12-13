@@ -225,9 +225,18 @@ enum InventoryLocationType {
   DRIVER
 }
 
-enum InventoryReportSection {
-  ACTIVE
-  INACTIVE
+model InventoryReportCategory {
+  id         String                @id @default(cuid())
+  name       String                @unique
+  sortOrder  Int                   @default(0)
+  isArchived Boolean               @default(false)
+  createdAt  DateTime              @default(now())
+  updatedAt  DateTime              @updatedAt
+
+  items      InventoryReportItem[]
+
+  @@index([sortOrder, createdAt])
+  @@map("inventory_report_categories")
 }
 
 model InventoryTransfer {
@@ -265,15 +274,19 @@ model InventoryTransferItem {
 
 model InventoryReportItem {
   id        String                 @id @default(cuid())
-  section   InventoryReportSection
+  categoryId String
+  category  InventoryReportCategory @relation(fields: [categoryId], references: [id], onDelete: Cascade)
   productId String
   product   Product                @relation(fields: [productId], references: [id], onDelete: Cascade)
+  sortOrder Int                    @default(0)
   unitPrice Decimal                @db.Decimal(10, 2) @default(0)
+  isArchived Boolean               @default(false)
   createdAt DateTime               @default(now())
   updatedAt DateTime               @updatedAt
 
-  @@unique([section, productId])
-  @@index([section, createdAt])
+  @@unique([categoryId, productId, isArchived])
+  @@index([categoryId, sortOrder, createdAt])
+  @@index([productId, isArchived])
   @@map("inventory_report_items")
 }
 
