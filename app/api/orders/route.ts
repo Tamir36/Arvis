@@ -167,6 +167,67 @@ function normalizeMnPhone(value: string): string | null {
   return /^\d{8}$/.test(normalized) ? normalized : null;
 }
 
+async function findSameDayOrdersByPhone(phone: string) {
+  const dayStart = startOfDay(new Date());
+  const dayEnd = nextDay(dayStart);
+
+  const orders = await prisma.order.findMany({
+    where: {
+      createdAt: {
+        gte: dayStart,
+        lt: dayEnd,
+      },
+      customer: {
+        phone,
+      },
+    },
+    select: {
+      id: true,
+      orderNumber: true,
+      createdAt: true,
+      status: true,
+      paymentStatus: true,
+      total: true,
+      shippingAddress: true,
+      notes: true,
+      assignedTo: {
+        select: {
+          id: true,
+          name: true,
+        },
+      },
+      items: {
+        select: {
+          qty: true,
+          product: {
+            select: {
+              name: true,
+            },
+          },
+        },
+      },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 20,
+  });
+
+  return orders.map((order) => ({
+    id: order.id,
+    orderNumber: order.orderNumber,
+    createdAt: order.createdAt.toISOString(),
+    status: order.status,
+    paymentStatus: order.paymentStatus,
+    total: Number(order.total),
+    shippingAddress: order.shippingAddress,
+    notes: order.notes,
+    assignedTo: order.assignedTo,
+    items: order.items.map((item) => ({
+      name: item.product.name,
+      qty: item.qty,
+    })),
+  }));
+}
+
 async function rolloverOpenDeliveriesToToday(userId: string) {
   const today = startOfDay(new Date());
   const tomorrow = nextDay(today);
@@ -497,6 +558,8 @@ export async function GET(req: NextRequest) {
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Нэвтрэх шаардлагатай" }, { status: 401 });
     }
+    const role = String(session.user.role ?? "").toUpperCase();
+    const isAdmin = role === "ADMIN";
 
     void maybeRunRollover(session.user.id).catch((error) => {
       console.error("Rollover background task failed:", error);
@@ -516,6 +579,7 @@ export async function GET(req: NextRequest) {
     const productIdsParam = searchParams.get("productIds") ?? "";
     const statusesParam = searchParams.get("statuses") ?? "";
     const driverIdsParam = searchParams.get("driverIds") ?? "";
+    const assignmentOperatorIdsParam = searchParams.get("assignmentOperatorIds") ?? "";
     const reportMode = searchParams.get("reportMode") ?? "";
     const fromDate = searchParams.get("fromDate");
     const toDate = searchParams.get("toDate");
@@ -539,6 +603,14 @@ export async function GET(req: NextRequest) {
         productIdsParam
           .split(",")
           .map((productId) => productId.trim())
+          .filter(Boolean),
+      ),
+    );
+    const requestedAssignmentOperatorIds = Array.from(
+      new Set(
+        assignmentOperatorIdsParam
+          .split(",")
+          .map((operatorId) => operatorId.trim())
           .filter(Boolean),
       ),
     );
@@ -818,6 +890,29 @@ export async function GET(req: NextRequest) {
       });
     }
 
+    if (isAdmin && requestedAssignmentOperatorIds.length > 0) {
+      andFilters.push({
+        auditLogs: {
+          some: {
+            userId: { in: requestedAssignmentOperatorIds },
+            OR: [
+              {
+                action: "STATUS_CHANGED",
+                newValue: "CONFIRMED",
+              },
+              {
+                action: "DRIVER_CHANGED",
+                NOT: [
+                  { newValue: null },
+                  { newValue: "" },
+                ],
+              },
+            ],
+          },
+        },
+      });
+    }
+
     if (search) {
       andFilters.push({
         OR: [
@@ -982,6 +1077,7 @@ export async function POST(req: NextRequest) {
     }
 
     const body = await req.json();
+    const allowSameDayDuplicate = Boolean(body.allowSameDayDuplicate);
 
     const normalizedItems = Array.isArray(body.items)
       ? body.items
@@ -1000,6 +1096,20 @@ export async function POST(req: NextRequest) {
     const customerPhone = normalizeMnPhone(String(body.customer?.phone ?? ""));
     if (!customerPhone) {
       return NextResponse.json({ error: "Утасны дугаар дутуу бичигдсэн байна" }, { status: 400 });
+    }
+
+    if (!allowSameDayDuplicate) {
+      const duplicates = await findSameDayOrdersByPhone(customerPhone);
+      if (duplicates.length > 0) {
+        return NextResponse.json(
+          {
+            code: "DUPLICATE_SAME_DAY_PHONE",
+            error: "Энэ дугаартай захиалга өнөөдөр аль хэдийн бүртгэгдсэн байна",
+            duplicates,
+          },
+          { status: 409 },
+        );
+      }
     }
 
     const customerName = String(body.customer?.name ?? "").trim() || "Үл мэдэгдэх";

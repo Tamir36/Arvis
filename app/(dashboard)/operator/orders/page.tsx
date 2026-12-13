@@ -21,6 +21,11 @@ interface DriverOption {
   name: string;
 }
 
+interface OperatorOption {
+  id: string;
+  name: string;
+}
+
 interface FilterProductOption {
   id: string;
   name: string;
@@ -136,6 +141,47 @@ interface RegistrationItem {
   productId: string;
   qty: string;
   linePrice: string;
+}
+
+interface CreateOrderPayloadItem {
+  productId: string;
+  qty: number;
+  unitPrice: number;
+}
+
+interface CreateOrderPayload {
+  customer: {
+    name: string;
+    phone: string;
+    address?: string;
+  };
+  items: CreateOrderPayloadItem[];
+  assignedDriverId?: string;
+  notes: string;
+  deliveryFee: number;
+  discount: number;
+  status?: string;
+  paymentStatus: "UNPAID";
+  allowSameDayDuplicate?: boolean;
+}
+
+interface SameDayDuplicateOrder {
+  id: string;
+  orderNumber: string;
+  createdAt: string;
+  status: string;
+  paymentStatus: string;
+  total: number;
+  shippingAddress: string | null;
+  notes: string | null;
+  assignedTo: {
+    id: string;
+    name: string;
+  } | null;
+  items: {
+    name: string;
+    qty: number;
+  }[];
 }
 
 const INPUT_CLASS = "w-full rounded-md border border-slate-200 bg-white px-2 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500";
@@ -546,6 +592,7 @@ export default function OperatorOrdersPage() {
 
   const [products, setProducts] = useState<ProductOption[]>([]);
   const [drivers, setDrivers] = useState<DriverOption[]>([]);
+  const [operators, setOperators] = useState<OperatorOption[]>([]);
   const [orders, setOrders] = useState<OrderRow[]>([]);
 
   const [filterFromDate, setFilterFromDate] = useState<string>(getTodayLocal());
@@ -556,6 +603,7 @@ export default function OperatorOrdersPage() {
   const [productFilterQuery, setProductFilterQuery] = useState("");
   const [driverFilter, setDriverFilter] = useState<string[]>([]);
   const [statusFilter, setStatusFilter] = useState<string[]>([]);
+  const [assignmentOperatorFilter, setAssignmentOperatorFilter] = useState<string[]>([]);
   const [registeredProductFilter, setRegisteredProductFilter] = useState<string[]>([]);
   const [orderFetchLimit, setOrderFetchLimit] = useState<number>(300);
   const [totalOrderCount, setTotalOrderCount] = useState<number>(0);
@@ -570,6 +618,8 @@ export default function OperatorOrdersPage() {
   const [selectedDriverId, setSelectedDriverId] = useState("");
   const [newOrderStatus, setNewOrderStatus] = useState("");
   const [note, setNote] = useState("");
+  const [sameDayDuplicateOrders, setSameDayDuplicateOrders] = useState<SameDayDuplicateOrder[] | null>(null);
+  const [pendingCreatePayload, setPendingCreatePayload] = useState<CreateOrderPayload | null>(null);
 
   const [pendingStatuses, setPendingStatuses] = useState<Record<string, string>>({});
   const [pendingDriverIds, setPendingDriverIds] = useState<Record<string, string>>({});
@@ -581,9 +631,11 @@ export default function OperatorOrdersPage() {
   const [isProductDropdownOpen, setIsProductDropdownOpen] = useState(false);
   const [isDriverDropdownOpen, setIsDriverDropdownOpen] = useState(false);
   const [isStatusDropdownOpen, setIsStatusDropdownOpen] = useState(false);
+  const [isAssignmentOperatorDropdownOpen, setIsAssignmentOperatorDropdownOpen] = useState(false);
   const productDropdownRef = useRef<HTMLDivElement | null>(null);
   const driverDropdownRef = useRef<HTMLDivElement | null>(null);
   const statusDropdownRef = useRef<HTMLDivElement | null>(null);
+  const assignmentOperatorDropdownRef = useRef<HTMLDivElement | null>(null);
 
   const role = String(session?.user?.role ?? "").toUpperCase();
   const isAdmin = role === "ADMIN";
@@ -621,14 +673,45 @@ export default function OperatorOrdersPage() {
       .reduce((sum, item) => sum + item.safeLinePrice, 0);
   }, [registrationLineItems]);
 
+  const pendingDraftItems = useMemo(() => {
+    if (!pendingCreatePayload) {
+      return [];
+    }
+
+    return pendingCreatePayload.items.map((item) => {
+      const productName = products.find((product) => product.id === item.productId)?.name ?? "Бараа";
+      return {
+        productId: item.productId,
+        productName,
+        qty: item.qty,
+        lineTotal: item.unitPrice * item.qty,
+      };
+    });
+  }, [pendingCreatePayload, products]);
+
+  const pendingDraftTotal = useMemo(() => (
+    pendingDraftItems.reduce((sum, item) => sum + item.lineTotal, 0)
+  ), [pendingDraftItems]);
+
   const allDriverFilterValues = useMemo(
     () => [UNASSIGNED_DRIVER_FILTER_VALUE, ...drivers.map((driver) => driver.id)],
     [drivers],
   );
 
+  const allAssignmentOperatorFilterValues = useMemo(
+    () => operators.map((operator) => operator.id),
+    [operators],
+  );
+
   const isAllDriversSelected = useMemo(
     () => allDriverFilterValues.length > 0 && allDriverFilterValues.every((value) => driverFilter.includes(value)),
     [allDriverFilterValues, driverFilter],
+  );
+
+  const isAllAssignmentOperatorsSelected = useMemo(
+    () => allAssignmentOperatorFilterValues.length > 0
+      && allAssignmentOperatorFilterValues.every((value) => assignmentOperatorFilter.includes(value)),
+    [allAssignmentOperatorFilterValues, assignmentOperatorFilter],
   );
 
   const normalizedFilterFromDate = useMemo(() => (
@@ -728,6 +811,15 @@ export default function OperatorOrdersPage() {
     return `${statusFilter.length} төлөв сонгосон`;
   }, [statusFilter]);
 
+  const assignmentOperatorFilterLabel = useMemo(() => {
+    if (isAllAssignmentOperatorsSelected) return "Бүгд";
+    if (assignmentOperatorFilter.length === 0) return "Хуваарилсан оператор";
+    if (assignmentOperatorFilter.length === 1) {
+      return operators.find((operator) => operator.id === assignmentOperatorFilter[0])?.name ?? "Хуваарилсан оператор";
+    }
+    return `${assignmentOperatorFilter.length} оператор сонгосон`;
+  }, [assignmentOperatorFilter, isAllAssignmentOperatorsSelected, operators]);
+
   const debouncedPhoneSearch = useDebouncedValue(phoneSearch);
   const debouncedAddressSearch = useDebouncedValue(addressSearch);
   const debouncedProductSearch = useDebouncedValue(productSearch);
@@ -797,6 +889,9 @@ export default function OperatorOrdersPage() {
         params.set("driverIds", selectedDriverIds.join(","));
       }
       if (statusFilter.length > 0) params.set("statuses", statusFilter.join(","));
+      if (isAdmin && assignmentOperatorFilter.length > 0 && !isAllAssignmentOperatorsSelected) {
+        params.set("assignmentOperatorIds", assignmentOperatorFilter.join(","));
+      }
       if (debouncedPhoneSearch.trim()) params.set("phone", debouncedPhoneSearch.trim());
       if (debouncedAddressSearch.trim()) params.set("address", debouncedAddressSearch.trim());
       if (debouncedProductSearch.trim()) params.set("product", debouncedProductSearch.trim());
@@ -859,11 +954,23 @@ export default function OperatorOrdersPage() {
         name: driver.name,
       }));
 
+      const parsedOperators = (metaJson.operators ?? []).map((operator: any) => ({
+        id: operator.id,
+        name: operator.name,
+      }));
+
       const activeDriverIds = new Set(parsedDrivers.map((driver: DriverOption) => driver.id));
+      const activeOperatorIds = new Set(parsedOperators.map((operator: OperatorOption) => operator.id));
       setProducts(parsedProducts);
       setDrivers(parsedDrivers);
+      setOperators(parsedOperators);
       setDriverFilter((current) => {
         const next = current.filter((id) => id === UNASSIGNED_DRIVER_FILTER_VALUE || activeDriverIds.has(id));
+        const isSame = next.length === current.length && next.every((id, index) => id === current[index]);
+        return isSame ? current : next;
+      });
+      setAssignmentOperatorFilter((current) => {
+        const next = current.filter((id) => activeOperatorIds.has(id));
         const isSame = next.length === current.length && next.every((id, index) => id === current[index]);
         return isSame ? current : next;
       });
@@ -887,6 +994,9 @@ export default function OperatorOrdersPage() {
     driverFilter,
     isAllDriversSelected,
     statusFilter,
+    assignmentOperatorFilter,
+    isAllAssignmentOperatorsSelected,
+    isAdmin,
     debouncedPhoneSearch,
     debouncedAddressSearch,
     debouncedProductSearch,
@@ -935,6 +1045,10 @@ export default function OperatorOrdersPage() {
       if (!statusDropdownRef.current.contains(event.target as Node)) {
         setIsStatusDropdownOpen(false);
       }
+
+      if (assignmentOperatorDropdownRef.current && !assignmentOperatorDropdownRef.current.contains(event.target as Node)) {
+        setIsAssignmentOperatorDropdownOpen(false);
+      }
     };
 
     document.addEventListener("mousedown", handleClickOutside);
@@ -981,22 +1095,18 @@ export default function OperatorOrdersPage() {
     }
   }, [detailsDraft, products]);
 
-  const handleCreateOrder = async () => {
-    if (isSubmitting) {
-      return;
-    }
-
+  const buildCreateOrderPayload = useCallback((): CreateOrderPayload | null => {
     const filledItems = registrationItems.filter((item) => item.productId);
 
     if (filledItems.length === 0) {
       toast.error("Бараа сонгоно уу");
-      return;
+      return null;
     }
 
     const normalizedCustomerPhone = normalizeMnPhone(customerPhone);
     if (!normalizedCustomerPhone) {
       toast.error("Утасны дугаар дутуу бичигдсэн байна");
-      return;
+      return null;
     }
 
     const normalizedItems = filledItems.map((item) => {
@@ -1018,60 +1128,92 @@ export default function OperatorOrdersPage() {
 
     if (normalizedItems.some((item) => !Number.isFinite(item.qty) || item.qty <= 0)) {
       toast.error("Тоо ширхэг зөв оруулна уу");
-      return;
+      return null;
     }
 
     if (normalizedItems.some((item) => item.linePrice < 0)) {
       toast.error("Сонгосон бараа олдсонгүй");
+      return null;
+    }
+
+    return {
+      customer: {
+        name: "Харилцагч",
+        phone: normalizedCustomerPhone,
+        address: shippingAddress.trim() || undefined,
+      },
+      items: normalizedItems.map((item) => ({
+        productId: item.productId,
+        qty: item.qty,
+        unitPrice: item.unitPrice,
+      })),
+      assignedDriverId: selectedDriverId || undefined,
+      notes: note.trim(),
+      deliveryFee: 0,
+      discount: 0,
+      status: newOrderStatus || undefined,
+      paymentStatus: "UNPAID",
+    };
+  }, [customerPhone, newOrderStatus, note, products, registrationItems, selectedDriverId, shippingAddress]);
+
+  const submitCreateOrder = useCallback(async (payload: CreateOrderPayload, allowSameDayDuplicate = false) => {
+    const requestBody: CreateOrderPayload = allowSameDayDuplicate
+      ? { ...payload, allowSameDayDuplicate: true }
+      : payload;
+
+    const response = await fetch("/api/orders", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(requestBody),
+    });
+
+    const responseText = await response.text();
+    let json: any = {};
+    if (responseText) {
+      try {
+        json = JSON.parse(responseText);
+      } catch {
+        json = {};
+      }
+    }
+
+    if (!response.ok) {
+      if (response.status === 409 && json?.code === "DUPLICATE_SAME_DAY_PHONE") {
+        setPendingCreatePayload(payload);
+        setSameDayDuplicateOrders(Array.isArray(json?.duplicates) ? json.duplicates : []);
+        return null;
+      }
+
+      const serverMessage = typeof json?.error === "string" ? json.error.trim() : "";
+      if (!serverMessage || serverMessage === "Алдаа гарлаа") {
+        throw new Error(`Захиалга хадгалах үед алдаа гарлаа (HTTP ${response.status})`);
+      }
+      throw new Error(serverMessage);
+    }
+
+    return json;
+  }, []);
+
+  const handleCreateOrder = async () => {
+    if (isSubmitting) {
+      return;
+    }
+
+    const payload = buildCreateOrderPayload();
+    if (!payload) {
       return;
     }
 
     setIsSubmitting(true);
     try {
-      const response = await fetch("/api/orders", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          customer: {
-            name: "Харилцагч",
-            phone: normalizedCustomerPhone,
-            address: shippingAddress.trim() || undefined,
-          },
-          items: normalizedItems.map((item) => ({
-            productId: item.productId,
-            qty: item.qty,
-            unitPrice: item.unitPrice,
-          })),
-          assignedDriverId: selectedDriverId || undefined,
-          notes: note.trim(),
-          deliveryFee: 0,
-          discount: 0,
-          status: newOrderStatus || undefined,
-          paymentStatus: "UNPAID",
-        }),
-      });
-
-      const responseText = await response.text();
-      let json: any = {};
-      if (responseText) {
-        try {
-          json = JSON.parse(responseText);
-        } catch {
-          json = {};
-        }
+      const created = await submitCreateOrder(payload, false);
+      if (!created) {
+        return;
       }
 
-      if (!response.ok) {
-        const serverMessage = typeof json?.error === "string" ? json.error.trim() : "";
-        if (!serverMessage || serverMessage === "Алдаа гарлаа") {
-          throw new Error(`Захиалга хадгалах үед алдаа гарлаа (HTTP ${response.status})`);
-        }
-        throw new Error(serverMessage);
-      }
-
-      upsertOrderRow(json);
+      upsertOrderRow(created);
       toast.success("Захиалга амжилттай хадгалагдлаа");
       setRegistrationItems([createRegistrationItem()]);
       setRegistrationProductQueries({});
@@ -1087,6 +1229,41 @@ export default function OperatorOrdersPage() {
       setIsSubmitting(false);
     }
   };
+
+  const handleCloseDuplicateWarning = useCallback(() => {
+    setSameDayDuplicateOrders(null);
+    setPendingCreatePayload(null);
+  }, []);
+
+  const handleForceCreateOrder = useCallback(async () => {
+    if (!pendingCreatePayload || isSubmitting) {
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const created = await submitCreateOrder(pendingCreatePayload, true);
+      if (!created) {
+        return;
+      }
+
+      handleCloseDuplicateWarning();
+      upsertOrderRow(created);
+      toast.success("Захиалга амжилттай хадгалагдлаа");
+      setRegistrationItems([createRegistrationItem()]);
+      setRegistrationProductQueries({});
+      setActiveRegistrationProductId(null);
+      setCustomerPhone("");
+      setShippingAddress("");
+      setSelectedDriverId("");
+      setNewOrderStatus("");
+      setNote("");
+    } catch (error) {
+      showOrderErrorToast(error);
+    } finally {
+      setIsSubmitting(false);
+    }
+  }, [handleCloseDuplicateWarning, isSubmitting, pendingCreatePayload, submitCreateOrder, upsertOrderRow]);
 
   const handleSaveRow = async (orderId: string) => {
     const nextStatus = pendingStatuses[orderId];
@@ -1286,6 +1463,7 @@ export default function OperatorOrdersPage() {
     setProductFilterQuery("");
     setDriverFilter([]);
     setStatusFilter([]);
+    setAssignmentOperatorFilter([]);
     setRegisteredProductFilter([]);
   };
 
@@ -1297,6 +1475,10 @@ export default function OperatorOrdersPage() {
     const allStatuses = STATUS_OPTIONS.map((option) => option.value);
     const areAllSelected = allStatuses.length > 0 && allStatuses.every((value) => statusFilter.includes(value));
     setStatusFilter(areAllSelected ? [] : allStatuses);
+  };
+
+  const selectAllAssignmentOperators = () => {
+    setAssignmentOperatorFilter(isAllAssignmentOperatorsSelected ? [] : allAssignmentOperatorFilterValues);
   };
 
   const handleCloseDetails = () => {
@@ -1340,6 +1522,16 @@ export default function OperatorOrdersPage() {
       }
 
       return [...current, driverId];
+    });
+  };
+
+  const toggleAssignmentOperatorFilter = (operatorId: string) => {
+    setAssignmentOperatorFilter((current) => {
+      if (current.includes(operatorId)) {
+        return current.filter((value) => value !== operatorId);
+      }
+
+      return [...current, operatorId];
     });
   };
 
@@ -1653,25 +1845,26 @@ export default function OperatorOrdersPage() {
 
   const renderRegisteredOrdersColGroup = () => (
     <colgroup>
-      <col className="w-[40px]" />
-      <col className="w-[95px]" />
-      <col className="w-[125px]" />
-      <col className="w-[360px]" />
-      <col className="w-[150px]" />
-      <col className="w-[75px]" />
-      <col className="w-[110px]" />
-      <col className="w-[130px]" />
-      <col className="w-[135px]" />
-      <col className="w-[140px]" />
+      <col className="w-[34px]" />
+      <col className="w-[88px]" />
       <col className="w-[120px]" />
+      <col className="w-[320px]" />
+      <col className="w-[140px]" />
+      <col className="w-[68px]" />
+      <col className="w-[105px]" />
+      <col className="w-[124px]" />
+      <col className="w-[128px]" />
+      <col className="w-[128px]" />
+      {isAdmin && <col className="w-[146px]" />}
+      <col className="w-[98px]" />
     </colgroup>
   );
 
   const renderRegisteredOrdersTableHead = () => (
     <thead>
       <tr className="border-b border-slate-200 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
-        <th className="px-2 py-2 text-left">#</th>
-        <th className="px-2 py-2 text-left normal-case">
+        <th className="px-1.5 py-1.5 text-left">#</th>
+        <th className="px-1.5 py-1.5 text-left normal-case">
           <button
             type="button"
             onClick={() => {
@@ -1689,7 +1882,7 @@ export default function OperatorOrdersPage() {
             <ChevronDown className={`h-3.5 w-3.5 transition-transform ${isDateSortEnabled && dateSortDirection === "asc" ? "rotate-180" : ""}`} />
           </button>
         </th>
-        <th className="px-2 py-2 text-left normal-case">
+        <th className="px-1.5 py-1.5 text-left normal-case">
           <input
             type="search"
             value={phoneSearch}
@@ -1698,7 +1891,7 @@ export default function OperatorOrdersPage() {
             className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
         </th>
-        <th className="px-2 py-2 text-left normal-case">
+        <th className="px-1.5 py-1.5 text-left normal-case">
           <input
             type="search"
             value={addressSearch}
@@ -1707,7 +1900,7 @@ export default function OperatorOrdersPage() {
             className="w-full rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] text-slate-600 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
         </th>
-        <th className="px-2 py-2 text-left normal-case">
+        <th className="px-1.5 py-1.5 text-left normal-case">
           <div className="relative" ref={productDropdownRef}>
             <button
               type="button"
@@ -1715,6 +1908,7 @@ export default function OperatorOrdersPage() {
                 setIsProductDropdownOpen((current) => !current);
                 setIsDriverDropdownOpen(false);
                 setIsStatusDropdownOpen(false);
+                setIsAssignmentOperatorDropdownOpen(false);
               }}
               className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
@@ -1775,9 +1969,9 @@ export default function OperatorOrdersPage() {
             )}
           </div>
         </th>
-        <th className="px-2 py-2 text-center">Тоо</th>
-        <th className="px-2 py-2 text-center">Үнэ</th>
-        <th className="px-2 py-2 text-left normal-case">
+        <th className="px-1.5 py-1.5 text-center">Тоо</th>
+        <th className="px-1.5 py-1.5 text-center">Үнэ</th>
+        <th className="px-1.5 py-1.5 text-left normal-case">
           <div className="relative" ref={driverDropdownRef}>
             <button
               type="button"
@@ -1785,6 +1979,7 @@ export default function OperatorOrdersPage() {
                 setIsDriverDropdownOpen((current) => !current);
                 setIsProductDropdownOpen(false);
                 setIsStatusDropdownOpen(false);
+                setIsAssignmentOperatorDropdownOpen(false);
               }}
               className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
@@ -1833,7 +2028,7 @@ export default function OperatorOrdersPage() {
             )}
           </div>
         </th>
-        <th className="px-2 py-2 text-left normal-case">
+        <th className="px-1.5 py-1.5 text-left normal-case">
           <div className="relative" ref={statusDropdownRef}>
             <button
               type="button"
@@ -1841,6 +2036,7 @@ export default function OperatorOrdersPage() {
                 setIsStatusDropdownOpen((current) => !current);
                 setIsProductDropdownOpen(false);
                 setIsDriverDropdownOpen(false);
+                setIsAssignmentOperatorDropdownOpen(false);
               }}
               className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
@@ -1878,8 +2074,61 @@ export default function OperatorOrdersPage() {
             )}
           </div>
         </th>
-        <th className="px-2 py-2 text-left">Тайлбар</th>
-        <th className="px-2 py-2 text-center">
+        <th className="px-1.5 py-1.5 text-left">Тайлбар</th>
+        {isAdmin && (
+          <th className="px-1.5 py-1.5 text-left normal-case">
+            <div className="relative" ref={assignmentOperatorDropdownRef}>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsAssignmentOperatorDropdownOpen((current) => !current);
+                  setIsProductDropdownOpen(false);
+                  setIsDriverDropdownOpen(false);
+                  setIsStatusDropdownOpen(false);
+                }}
+                className="flex w-full items-center justify-between rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              >
+                <span className="truncate text-left">{assignmentOperatorFilterLabel}</span>
+                <ChevronDown className={`h-3.5 w-3.5 shrink-0 transition-transform ${isAssignmentOperatorDropdownOpen ? "rotate-180" : ""}`} />
+              </button>
+
+              {isAssignmentOperatorDropdownOpen && (
+                <div className="absolute left-0 top-[calc(100%+4px)] z-20 w-full min-w-[170px] rounded-md border border-slate-200 bg-white p-1 shadow-lg">
+                  {operators.length === 0 ? (
+                    <div className="px-2 py-2 text-[11px] text-slate-400">Оператор олдсонгүй</div>
+                  ) : operators.map((operator) => {
+                    const isSelected = assignmentOperatorFilter.includes(operator.id);
+                    return (
+                      <button
+                        key={operator.id}
+                        type="button"
+                        onClick={() => toggleAssignmentOperatorFilter(operator.id)}
+                        className="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[11px] text-slate-700 hover:bg-slate-100"
+                      >
+                        <span className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${isSelected ? "border-blue-500 bg-blue-500 text-white" : "border-slate-300 bg-white text-transparent"}`}>
+                          <Check className="h-3 w-3" />
+                        </span>
+                        <span className="truncate">{operator.name}</span>
+                      </button>
+                    );
+                  })}
+                  <div className="my-1 border-t border-slate-200" />
+                  <button
+                    type="button"
+                    onClick={selectAllAssignmentOperators}
+                    className="flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                  >
+                    <span className={`inline-flex h-3.5 w-3.5 items-center justify-center rounded border ${isAllAssignmentOperatorsSelected ? "border-blue-500 bg-blue-500 text-white" : "border-slate-300 bg-white text-transparent"}`}>
+                      <Check className="h-3 w-3" />
+                    </span>
+                    <span className="truncate">Бүгд</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </th>
+        )}
+        <th className="px-1.5 py-1.5 text-center">
           <Button type="button" variant="outline" size="sm" onClick={handleResetFilters}>
             Цэвэрлэх
           </Button>
@@ -2121,23 +2370,23 @@ export default function OperatorOrdersPage() {
               </div>
             </div>
             <div className="border-b border-slate-200 bg-slate-50">
-              <table className="min-w-[1200px] w-full table-fixed text-sm">
+              <table className="min-w-[1120px] w-full table-fixed text-sm">
                 {renderRegisteredOrdersColGroup()}
                 {renderRegisteredOrdersTableHead()}
               </table>
             </div>
             </div>
           <div className="min-h-[420px] overflow-y-visible">
-            <table className="min-w-[1200px] w-full table-fixed text-sm">
+            <table className="min-w-[1120px] w-full table-fixed text-sm">
               {renderRegisteredOrdersColGroup()}
               <tbody>
                 {isLoading ? (
                   <tr>
-                    <td colSpan={11} className="px-3 py-10 text-center text-slate-400">Ачааллаж байна...</td>
+                    <td colSpan={isAdmin ? 12 : 11} className="px-3 py-10 text-center text-slate-400">Ачааллаж байна...</td>
                   </tr>
                 ) : filteredOrders.length === 0 ? (
                   <tr>
-                    <td colSpan={11} className="px-3 py-10 text-center text-slate-400">Сонгосон ангилалд захиалга алга</td>
+                    <td colSpan={isAdmin ? 12 : 11} className="px-3 py-10 text-center text-slate-400">Сонгосон ангилалд захиалга алга</td>
                   </tr>
                 ) : (
                   filteredOrders.map((order, index) => {
@@ -2172,13 +2421,13 @@ export default function OperatorOrdersPage() {
 
                     return (
                       <tr key={order.id} className="border-b border-slate-100 hover:bg-blue-100 transition-colors">
-                        <td className="px-2 py-1.5 text-slate-500">{index + 1}</td>
-                        <td className="px-2 py-1.5 whitespace-nowrap text-slate-700">{formatDateOnly(orderDisplayDate)}</td>
-                        <td className="px-2 py-1.5 text-slate-700 whitespace-nowrap">{order.customer.phone}</td>
-                        <td className="px-2 py-1.5 align-top text-slate-700 whitespace-pre-wrap break-words">{order.shippingAddress || "-"}</td>
-                        <td className={`px-2 py-1.5 text-slate-700 ${hasMultipleProductTypes ? "whitespace-pre-wrap break-words" : "truncate"}`} title={productListTitle}>{productText}</td>
-                        <td className="px-2 py-1.5 text-center text-slate-700">{qtyTotal}</td>
-                        <td className="px-2 py-1.5 text-right whitespace-nowrap">
+                        <td className="px-1.5 py-1 text-slate-500">{index + 1}</td>
+                        <td className="px-1.5 py-1 whitespace-nowrap text-slate-700">{formatDateOnly(orderDisplayDate)}</td>
+                        <td className="px-1.5 py-1 text-slate-700 whitespace-nowrap">{order.customer.phone}</td>
+                        <td className="px-1.5 py-1 align-top text-slate-700 whitespace-pre-wrap break-words">{order.shippingAddress || "-"}</td>
+                        <td className={`px-1.5 py-1 text-slate-700 ${hasMultipleProductTypes ? "whitespace-pre-wrap break-words" : "truncate"}`} title={productListTitle}>{productText}</td>
+                        <td className="px-1.5 py-1 text-center text-slate-700">{qtyTotal}</td>
+                        <td className="px-1.5 py-1 text-right whitespace-nowrap">
                           <span
                             className={`inline-flex items-center justify-end rounded-md px-2 py-1 font-medium ${order.paymentStatus === "PAID" ? "border border-emerald-300 bg-emerald-50/60 text-emerald-800" : "text-slate-800"}`}
                             title={order.paymentStatus === "PAID" ? "Тооцоо орсон" : undefined}
@@ -2186,7 +2435,7 @@ export default function OperatorOrdersPage() {
                             {formatPrice(order.total)}
                           </span>
                         </td>
-                        <td className="px-2 py-1.5">
+                        <td className="px-1.5 py-1">
                           <select
                             value={pendingDriverIds[order.id] ?? ""}
                             onChange={(e) => {
@@ -2209,7 +2458,7 @@ export default function OperatorOrdersPage() {
                             ))}
                           </select>
                         </td>
-                        <td className="px-2 py-1.5">
+                        <td className="px-1.5 py-1">
                           <select
                             value={nextStatus}
                             onChange={(e) => {
@@ -2228,8 +2477,9 @@ export default function OperatorOrdersPage() {
                             ))}
                           </select>
                         </td>
-                        <td className="px-2 py-1.5 align-top text-slate-600 text-xs whitespace-pre-wrap break-words">{order.notes || "-"}</td>
-                        <td className="px-2 py-1.5">
+                        <td className="px-1.5 py-1 align-top text-slate-600 text-xs whitespace-pre-wrap break-words">{order.notes || "-"}</td>
+                        {isAdmin && <td className="px-1.5 py-1 text-xs text-slate-500">-</td>}
+                        <td className="px-1.5 py-1">
                           <div className="flex items-center justify-center gap-1">
                             <button
                               type="button"
@@ -2262,13 +2512,13 @@ export default function OperatorOrdersPage() {
               {isAdmin && filteredOrders.length > 0 && (
                 <tfoot>
                   <tr className="border-t-2 border-slate-300 bg-slate-50">
-                    <td colSpan={6} className="px-2 py-2 text-right text-xs font-semibold text-slate-700">Нийт мөнгөн дүн</td>
-                    <td className="px-2 py-2 text-right whitespace-nowrap">
+                    <td colSpan={6} className="px-1.5 py-1.5 text-right text-xs font-semibold text-slate-700">Нийт мөнгөн дүн</td>
+                    <td className="px-1.5 py-1.5 text-right whitespace-nowrap">
                       <span className="inline-flex items-center justify-end rounded-md border border-slate-300 bg-white px-2 py-1 text-sm font-bold text-slate-900">
                         {formatPrice(filteredOrdersTotalAmount)}
                       </span>
                     </td>
-                    <td colSpan={4} className="px-2 py-2" />
+                    <td colSpan={5} className="px-1.5 py-1.5" />
                   </tr>
                 </tfoot>
               )}
@@ -2299,6 +2549,101 @@ export default function OperatorOrdersPage() {
           </div>
         </Card>
       </div>
+
+      {sameDayDuplicateOrders && pendingCreatePayload && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-2">
+          <div className="flex max-h-[calc(100vh-16px)] w-full max-w-5xl flex-col overflow-hidden rounded-md border border-amber-300 bg-white shadow-xl">
+            <div className="border-b border-amber-300 bg-amber-50 px-4 py-3">
+              <h3 className="text-sm font-semibold text-amber-900">Дугаар давхардаж байна</h3>
+              <p className="mt-1 text-xs text-amber-800">
+                Энэ дугаартай захиалга өнөөдөр аль хэдийн бүртгэгдсэн байна. Доорх өмнөх захиалгуудыг шалгаад шийдвэрлэнэ үү.
+              </p>
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-4">
+              <div className="rounded-md border border-slate-200 bg-white">
+                <div className="border-b border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-slate-700">
+                  Өмнө бүртгэгдсэн захиалгууд
+                </div>
+                <div className="max-h-64 overflow-y-auto">
+                  <table className="w-full table-fixed text-sm">
+                    <thead className="sticky top-0 z-10 bg-slate-50 text-xs font-semibold uppercase text-slate-500">
+                      <tr>
+                        <th className="w-12 px-2 py-2 text-center">#</th>
+                        <th className="px-2 py-2 text-left">Цаг</th>
+                        <th className="px-2 py-2 text-left">Дугаар</th>
+                        <th className="px-2 py-2 text-left">Төлөв</th>
+                        <th className="px-2 py-2 text-left">Жолооч</th>
+                        <th className="px-2 py-2 text-left">Бараа</th>
+                        <th className="px-2 py-2 text-right">Дүн</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {sameDayDuplicateOrders.map((order, index) => (
+                        <tr key={order.id}>
+                          <td className="px-2 py-2 text-center text-slate-500">{index + 1}</td>
+                          <td className="px-2 py-2 text-slate-700">{formatDateTime(order.createdAt)}</td>
+                          <td className="px-2 py-2 text-slate-700">{pendingCreatePayload.customer.phone}</td>
+                          <td className="px-2 py-2 text-slate-700">{getStatusLabel(order.status)}</td>
+                          <td className="px-2 py-2 text-slate-700">{order.assignedTo?.name ?? "-"}</td>
+                          <td className="px-2 py-2 text-slate-700 whitespace-pre-wrap break-words">
+                            {order.items.length > 0
+                              ? order.items.map((item) => `${item.name} - ${item.qty}ш`).join("\n")
+                              : "-"}
+                          </td>
+                          <td className="px-2 py-2 text-right text-slate-700">{formatPrice(order.total)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="rounded-md border border-blue-200 bg-blue-50">
+                <div className="border-b border-blue-200 px-3 py-2 text-sm font-semibold text-blue-900">
+                  Шинээр бүртгэх гэж буй захиалга
+                </div>
+                <div className="space-y-2 px-3 py-2 text-sm text-slate-700">
+                  <div className="grid gap-2 md:grid-cols-3">
+                    <div><span className="font-medium">Дугаар:</span> {pendingCreatePayload.customer.phone}</div>
+                    <div><span className="font-medium">Төлөв:</span> {pendingCreatePayload.status ? getStatusLabel(pendingCreatePayload.status) : "Blank"}</div>
+                    <div><span className="font-medium">Жолооч:</span> {drivers.find((driver) => driver.id === pendingCreatePayload.assignedDriverId)?.name ?? "-"}</div>
+                  </div>
+                  <div><span className="font-medium">Хаяг:</span> {pendingCreatePayload.customer.address || "-"}</div>
+                  <div><span className="font-medium">Тайлбар:</span> {pendingCreatePayload.notes || "-"}</div>
+                  <div className="rounded-md border border-blue-200 bg-white p-2">
+                    <p className="mb-1 text-xs font-semibold uppercase text-slate-500">Бараа</p>
+                    {pendingDraftItems.length === 0 ? (
+                      <p className="text-sm text-slate-500">-</p>
+                    ) : (
+                      <div className="space-y-1">
+                        {pendingDraftItems.map((item) => (
+                          <div key={`${item.productId}-${item.productName}`} className="flex items-center justify-between gap-2">
+                            <span className="text-slate-700">{item.productName} - {item.qty}ш</span>
+                            <span className="text-slate-700">{formatPrice(item.lineTotal)}</span>
+                          </div>
+                        ))}
+                        <div className="mt-2 border-t border-slate-200 pt-1 text-right font-semibold text-slate-900">
+                          Нийт: {formatPrice(pendingDraftTotal)}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-4 py-3">
+              <Button type="button" variant="outline" onClick={handleCloseDuplicateWarning} disabled={isSubmitting}>
+                Буцах
+              </Button>
+              <Button type="button" onClick={handleForceCreateOrder} isLoading={isSubmitting}>
+                Дахин бүртгэх
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {openDetails && detailsDraft && (
         <div
