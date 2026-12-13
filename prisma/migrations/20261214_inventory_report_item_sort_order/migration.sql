@@ -1,5 +1,5 @@
 ALTER TABLE `inventory_report_items`
-  ADD COLUMN IF NOT EXISTS `sortOrder` INTEGER NOT NULL DEFAULT 0;
+  ADD COLUMN `sortOrder` INTEGER NOT NULL DEFAULT 0;
 
 SET @category_hex := '';
 SET @rownum := 0;
